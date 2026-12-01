@@ -66,6 +66,33 @@ export function encodeShard(words: readonly OfflineWord[]): string {
     .join('')
 }
 
+/**
+ * App shards (#40): the same words for skarnik_android and skarnik_ios, which render the translation HTML
+ * themselves (`data-word` links, colours, abbreviations), so it is kept raw, as in `main_word`. Field names
+ * match the `main_word` columns the apps used to read from Supabase.
+ */
+export const APP_DICTIONARY_MANIFEST_PATH = '/offline-data/apps/manifest.json'
+
+export interface AppWord {
+  id: number
+  stress: string | null
+  /** Raw translation HTML from `main_word`. */
+  translation: string
+  /** Raw `redirect_to`, e.g. `/tsbm/20127`, or null. */
+  redirect_to: string | null
+}
+
+export function appShardPath(dict: DictDirection, n: number): string {
+  return `/offline-data/apps/${dict}/${n}.ndjson`
+}
+
+export function encodeAppShard(words: readonly AppWord[]): string {
+  return [...words]
+    .sort((a, b) => a.id - b.id)
+    .map(w => JSON.stringify({ id: w.id, stress: w.stress, translation: w.translation, redirect_to: w.redirect_to }) + '\n')
+    .join('')
+}
+
 export function decodeShard(body: string): OfflineWord[] {
   const words: OfflineWord[] = []
   for (const line of body.split('\n')) {

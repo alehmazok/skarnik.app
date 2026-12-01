@@ -1,6 +1,9 @@
 import { createServerClient } from '@/lib/supabase'
 import { DICT_DIRECTIONS, type DictDirection } from '@/lib/dict'
-import { gzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync } from 'node:zlib'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { offlineDataDir } from '@/lib/offline/data-dir'
 import { contentHash, encodeIndex } from '@/lib/offline/index-format'
 import { SearchEngine, type IndexWord } from './engine'
 
@@ -62,26 +65,60 @@ export interface IndexFile {
   words: number
 }
 
+/** The index as the last process loaded it (#40): a restart reads this instead of the whole table from Supabase. */
+interface SavedIndex {
+  loadedAt: number
+  /** `[dict, id, text]` per word. */
+  words: Array<[DictDirection, number, string]>
+}
+
+const indexFile = () => path.join(offlineDataDir(), 'search-index.json.gz')
+
+async function saveIndex(words: readonly IndexWord[], loadedAt: number): Promise<void> {
+  const saved: SavedIndex = { loadedAt, words: words.map(w => [w.dict, w.id, w.text]) }
+  const file = indexFile()
+  await mkdir(path.dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.tmp`
+  await writeFile(tmp, gzipSync(JSON.stringify(saved)))
+  await rename(tmp, file)
+}
+
+async function readSavedIndex(): Promise<{ words: IndexWord[]; loadedAt: number } | null> {
+  try {
+    const saved = JSON.parse(gunzipSync(await readFile(indexFile())).toString('utf8')) as SavedIndex
+    if (!Array.isArray(saved.words) || saved.words.length === 0 || typeof saved.loadedAt !== 'number') return null
+    return { loadedAt: saved.loadedAt, words: saved.words.map(([dict, id, text]) => ({ dict, id, text })) }
+  } catch {
+    return null
+  }
+}
+
 let current: { engine: SearchEngine; loadedAt: number; files?: Map<DictDirection, IndexFile> } | null = null
 let loading: Promise<SearchEngine> | null = null
 
+/** The first load of a process takes the saved index when there is one; later loads read Supabase. */
 function load(): Promise<SearchEngine> {
-  loading ??= loadIndexWords()
-    .then(words => {
-      const engine = new SearchEngine(words)
-      current = { engine, loadedAt: Date.now() }
-      return engine
-    })
-    .finally(() => {
-      loading = null
-    })
+  loading ??= (async () => {
+    const saved = current ? null : await readSavedIndex()
+    if (saved) {
+      current = { engine: new SearchEngine(saved.words), loadedAt: saved.loadedAt }
+      return current.engine
+    }
+    const words = await loadIndexWords()
+    const loadedAt = Date.now()
+    current = { engine: new SearchEngine(words), loadedAt }
+    await saveIndex(words, loadedAt).catch(error => console.error('search index: cannot save', error))
+    return current.engine
+  })().finally(() => {
+    loading = null
+  })
   return loading
 }
 
 /**
  * The search engine over the whole index, held in memory for the life of the server process. The first
- * call waits for the load (about 15 s); later calls get the loaded index at once and refresh it in the
- * background once it is a day old.
+ * call waits for the load (the saved index, else about 15 s from Supabase); later calls get the loaded index
+ * at once and refresh it in the background once it is a day old, counted from when Supabase was last read.
  */
 export async function getSearchEngine(): Promise<SearchEngine> {
   if (!current) return load()
@@ -95,6 +132,12 @@ export async function getSearchEngine(): Promise<SearchEngine> {
  * The offline index files, built from the same in-memory index that answers /api/search, so the installed
  * app and the server search the same words. Rebuilt whenever the index reloads (daily).
  */
+/** Test hook: forgets the loaded index, as a new process would. */
+export function resetSearchIndex(): void {
+  current = null
+  loading = null
+}
+
 export async function getIndexFiles(): Promise<Map<DictDirection, IndexFile>> {
   const engine = await getSearchEngine()
   const entry = current
