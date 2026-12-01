@@ -40,6 +40,7 @@ bun run test:watch   # vitest watch
 | `/offline-data/index/[dict]` | Dynamic | Offline search index for the installed app: `manifest` (JSON hashes) or one dictionary's gzipped `id\ttext` list |
 | `/offline-data/manifest.json` | Dynamic | Offline dictionaries: every shard with words, gzip bytes and hash (#24) |
 | `/offline-data/[dict]/[n].ndjson` | Dynamic | One shard: words with `external_id` in `[n·10000, (n+1)·10000)`, sanitized html, gzipped |
+| `/offline-data/apps/manifest.json`, `/offline-data/apps/[dict]/[n].ndjson` | Dynamic | Same shards for skarnik_android/skarnik_ios, raw translation HTML (`encodeAppShard`), so the apps don't download from Supabase (#40) |
 | `/api/revalidate-offline` | Dynamic | `POST`, `Authorization: Bearer $OFFLINE_REVALIDATE_SECRET`, `{dict?, ids?}`: rebuild those shards (404 while the secret is unset) |
 | `/~offline` | Static | Fallback the service worker shows for pages not saved offline |
 | `/sw.js` | Generated at build | Serwist service worker from `app/sw.ts` (see PWA below) |
@@ -99,10 +100,14 @@ Routes that read Supabase must not render at build time (the Docker build has no
 
 ## Offline dictionaries (#24)
 
-- Server: `lib/offline/server-dictionaries.ts` reads all of `main_word` (1,000-id requests, 4 at a time), sanitizes
-  each translation, and keeps the gzipped shards in memory (~21 MB; tsbm 12.8 MB, belrus 3.9, rusbel 3.8). Built
+- Server: `lib/offline/server-dictionaries.ts` reads all of `main_word` (1,000-id requests, 4 at a time) and writes
+  two gzipped shard kinds to disk: web (sanitized; ~21 MB, tsbm 12.8 MB, belrus 3.9, rusbel 3.8) and app (raw HTML). Built
   at server start right after the search index (~70 s), rebuilt after 7 days, and per shard by
   `/api/revalidate-offline` (skarnik_admin will call it on save). Format in `lib/offline/dictionary-format.ts`.
+- Supabase egress (#40): the Free plan allows 5 GB/month and every full `main_word` read costs ~45 MB. Shards
+  and the search index (`search-index.json.gz`) are saved in `OFFLINE_DATA_DIR` (default `/app/data`, a volume
+  in `/opt/skarnik/docker-compose.yml`) with their build time, so restarts and deploys read disk, not Supabase.
+  Never add a code path that reads the whole table per request, per client or per start.
 - Device: IndexedDB `skarnik-offline` v2 adds `words` (key `[dict, id]`) and `dictionaries` (hash per stored
   shard). `lib/offline/dictionary-sync.ts` downloads shards whose hash differs, so a cut-off download resumes and
   a daily update fetches only changed shards; each shard is replaced in one transaction.

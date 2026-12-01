@@ -5,3 +5,4 @@ node_modules/
 .claude/
 *.dc.html
 support.js
+data/

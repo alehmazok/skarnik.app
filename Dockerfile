@@ -23,5 +23,8 @@ ENV NODE_OPTIONS=--max-old-space-size=384
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
+# Offline shards and the search index between restarts (#40); mount a volume here so deploys keep them.
+ENV OFFLINE_DATA_DIR=/app/data
+RUN mkdir -p /app/data
 EXPOSE 3000
 CMD ["node", "server.js"]
